@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>خريطة الإمارات · عالم الشراء</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;overflow:hidden;font-family:"Tajawal",system-ui,sans-serif;background:#f4ecdd;color:#2b2318;-webkit-tap-highlight-color:transparent}
+  canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+  .bar{position:fixed;top:10px;right:10px;left:10px;display:flex;gap:8px;z-index:5;align-items:flex-start}
+  .btn{background:#fff;border:1px solid #e2d6c2;border-radius:14px;padding:10px 14px;font:inherit;font-size:14px;font-weight:700;color:#2b2318;cursor:pointer;
+    box-shadow:0 2px 10px rgba(60,40,10,.12);text-decoration:none;white-space:nowrap}
+  .btn.gold{background:linear-gradient(135deg,#e9c987,#c99a4f);border-color:#c99a4f}
+  .search{flex:1;max-width:460px;position:relative}
+  .search input{width:100%;padding:11px 14px;border-radius:14px;border:1px solid #e2d6c2;font:inherit;font-size:15px;box-shadow:0 2px 10px rgba(60,40,10,.12);outline:none}
+  .results{position:absolute;top:48px;right:0;left:0;background:#fff;border-radius:14px;box-shadow:0 6px 24px rgba(60,40,10,.18);max-height:55vh;overflow:auto;display:none}
+  .results div{padding:10px 14px;border-bottom:1px solid #f1e9dc;cursor:pointer;font-size:14px}
+  .results div:hover{background:#faf5ec}
+  .results small{display:block;color:#8a7a62;font-size:11px}
+  .card{position:fixed;left:12px;bottom:12px;width:340px;background:#fff;border-radius:18px;padding:16px;box-shadow:0 8px 30px rgba(60,40,10,.22);z-index:6;display:none}
+  .card h3{font-size:18px;font-weight:800}
+  .card .sub{font-size:12px;color:#8a7a62;margin:2px 0 10px}
+  .card .row{display:flex;gap:8px;flex-wrap:wrap}
+  .card .row .btn{flex:1;text-align:center}
+  .card .x{position:absolute;top:10px;left:12px;border:0;background:none;font-size:20px;cursor:pointer;color:#8a7a62}
+  .hint{position:fixed;bottom:12px;right:12px;background:rgba(43,35,24,.8);color:#fff;padding:8px 14px;border-radius:14px;font-size:13px;z-index:5;display:none;max-width:60vw}
+  .cross{position:fixed;left:50%;top:50%;width:34px;height:34px;margin:-34px 0 0 -17px;z-index:4;display:none;pointer-events:none}
+  .credit{position:fixed;bottom:2px;left:6px;font-size:10px;color:#7a6a52;z-index:5;direction:ltr}
+  .credit a{color:inherit}
+  .busy{position:fixed;top:64px;left:50%;transform:translateX(-50%);background:#2b2318;color:#fff;padding:7px 14px;border-radius:12px;font-size:13px;z-index:7;display:none}
+  @media (max-width:700px){.card{left:0;right:0;bottom:0;width:auto;border-radius:20px 20px 0 0}.bar .btn{padding:10px}}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div class="bar">
+  <a class="btn" href="index.html">→ الكوكب</a>
+  <div class="search"><input id="q" placeholder="دوّر محل، شارع، منطقة…" autocomplete="off"><div class="results" id="res"></div></div>
+  <button class="btn" id="me" title="موقعي">📍</button>
+</div>
+<svg class="cross" id="cross" viewBox="0 0 34 34"><path d="M17 33 C6 20 6 4 17 4 C28 4 28 20 17 33Z" fill="#e04b3c" stroke="#fff" stroke-width="2"/><circle cx="17" cy="14" r="4" fill="#fff"/></svg>
+<div class="card" id="card"></div>
+<div class="hint" id="hint"></div>
+<div class="busy" id="busy"></div>
+<div class="credit">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors</div>
+<script type="module">
+import { RoadMap, Router } from './map.js?v=1';
+import * as BE from './backend.js?v=6';
+
+const $=s=>document.querySelector(s);
+const esc=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const map=new RoadMap($('#cv')); window._map=map;
+const P=new URLSearchParams(location.search);
+const busy=t=>{ const b=$('#busy'); b.textContent=t||''; b.style.display=t?'block':'none'; };
+const hint=t=>{ const h=$('#hint'); h.textContent=t||''; h.style.display=t?'block':'none'; };
+const inUAE=(lon,lat)=>lon>51&&lon<56.6&&lat>22.4&&lat<26.5;
+
+/* ---- shops that pinned their real location ---- */
+let shops=[];
+async function loadShops(){
+  const rows=await BE.loadPlots().catch(()=>null)||[];
+  shops=rows.filter(r=>r.store?.name&&r.store.loc&&inUAE(+r.store.loc.lon,+r.store.loc.lat))
+    .map(r=>({id:r.plot_id,name:String(r.store.name).slice(0,40),about:r.store.about||'',n:(r.store.lines||[]).length,owner:r.owner_name||'',lon:+r.store.loc.lon,lat:+r.store.loc.lat}));
+  map.pins=shops.map(s=>({lon:s.lon,lat:s.lat,label:s.name,shop:s})); map.dirty=true;
+}
+
+/* ---- search: shops first, then streets and areas ---- */
+let index=null, towns=[];
+const KIND={r:'شارع',city:'مدينة',town:'بلدة',village:'قرية',suburb:'منطقة',neighbourhood:'حي',quarter:'حي',hamlet:'قرية',island:'جزيرة',locality:'مكان'};
+const norm=s=>String(s||'').toLowerCase().replace(/[أإآ]/g,'ا').replace(/ة/g,'ه').replace(/ى/g,'ي').replace(/[ً-ْ]/g,'');
+$('#q').addEventListener('input',async e=>{
+  const q=norm(e.target.value.trim()), res=$('#res'); if(q.length<2){ res.style.display='none'; return; }
+  if(!index){ busy('جاري تحميل الأسماء…'); index=(await fetch('map/search.json').then(r=>r.json())).map(([a,b,k,x,y])=>({a,b,k,x:x*1e-5,y:y*1e-5,n:norm(a)+' '+norm(b)}));
+    towns=index.filter(i=>i.k==='city'||i.k==='town'); busy(); }
+  const near=o=>{ let b=null,bd=1e9; for(const t of towns){ const d=((t.x-o.x)*.91)**2+(t.y-o.y)**2; if(d<bd){bd=d;b=t;} } return b&&b!==o?' · '+(b.a||b.b):''; };
+  const s=shops.filter(s=>norm(s.name).includes(q)).slice(0,6).map(s=>({label:s.name,sub:'محل في عالم الشراء',lon:s.lon,lat:s.lat,shop:s}));
+  const r=index.filter(i=>i.n.includes(q)).sort((a,b)=>(a.k==='r')-(b.k==='r')||a.a.length-b.a.length).slice(0,20)
+    .map(i=>({label:i.a||i.b,sub:(KIND[i.k]||'')+near(i)+(i.b&&i.a?' · '+i.b:''),lon:i.x,lat:i.y,zoom:i.k==='r'?90000:i.k==='city'?6000:30000}));
+  const all=[...s,...r]; res.innerHTML=all.length?all.map((o,i)=>`<div data-i="${i}">${esc(o.label)}<small>${esc(o.sub)}</small></div>`).join(''):'<div>ما لقينا شي</div>';
+  res.style.display='block';
+  res.querySelectorAll('[data-i]').forEach(d=>d.onclick=()=>{ const o=all[+d.dataset.i]; res.style.display='none'; $('#q').value=o.label;
+    map.flyTo(o.lon,o.lat,o.zoom||90000); if(o.shop) showShop(o.shop); else showPlace(o); });
+});
+
+/* ---- cards ---- */
+let dest=null;
+function showShop(s){ dest={lon:s.lon,lat:s.lat,name:s.name};
+  $('#card').innerHTML=`<button class="x" onclick="this.parentNode.style.display='none'">×</button><h3>${esc(s.name)}</h3>
+    <div class="sub">محل حقيقي · ${s.n} منتج${s.owner?' · '+esc(s.owner):''}</div>${s.about?`<p style="font-size:13px;margin-bottom:10px">${esc(s.about)}</p>`:''}
+    <div class="row"><button class="btn gold" id="go">🧭 دلني عليه</button><a class="btn" href="index.html?walk=${s.id}">🚶 ادخل المحل</a></div>
+    <div class="row" style="margin-top:8px"><a class="btn" href="shop.html?p=${s.id}&view=public">🛍️ صفحة المحل</a></div>`;
+  $('#card').style.display='block'; $('#go').onclick=startRoute; }
+function showPlace(o){ dest={lon:o.lon,lat:o.lat,name:o.label};
+  $('#card').innerHTML=`<button class="x" onclick="this.parentNode.style.display='none'">×</button><h3>${esc(o.label)}</h3><div class="sub">${esc(o.sub||'')}</div>
+    <div class="row"><button class="btn gold" id="go">🧭 دلني</button></div>`;
+  $('#card').style.display='block'; $('#go').onclick=startRoute; }
+
+/* ---- directions ---- */
+let router=null, from=null;
+async function getRouter(){ if(router) return router; busy('جاري تحميل شبكة الطرق (مرة وحدة)…'); try{ router=await Router.load(); } finally{ busy(); } return router; }
+function startRoute(){
+  if(!dest) return;
+  const ask=()=>{ hint('اضغط على الخريطة من وين تبي تبدأ'); map.pickFrom=true; };
+  if(navigator.geolocation) navigator.geolocation.getCurrentPosition(p=>{ const {longitude:lon,latitude:lat}=p.coords; if(inUAE(lon,lat)){ from={lon,lat}; drive(); } else ask(); },ask,{timeout:8000});
+  else ask();
+}
+async function drive(){
+  const R=await getRouter(); map.marks={from,to:dest};
+  const a=R.nearest(from.lon,from.lat), b=R.nearest(dest.lon,dest.lat);
+  if(a<0||b<0){ hint('ما لقينا طريق قريب من النقطة'); return; }
+  busy('جاري حساب الطريق…'); await new Promise(r=>setTimeout(r,30));
+  const t0=performance.now(), r=R.route(a,b); busy();
+  if(!r){ hint('ما قدرنا نوصل بين النقطتين بالسيارة'); return; }
+  map.route=r; map.dirty=true;
+  const km=(r.metres/1000).toFixed(r.metres<10000?1:0), min=Math.max(1,Math.round(r.seconds/60));
+  hint(`🚗 ${km} كم · حوالي ${min} دقيقة إلى ${dest.name}`);
+  let l=Math.min(...r.xs), rr=Math.max(...r.xs), t=Math.max(...r.ys), bt=Math.min(...r.ys);
+  const s=Math.min(innerWidth/((rr-l)*Math.cos(.43)+1e-4),innerHeight/((t-bt)+1e-4))*.75;
+  map.flyTo((l+rr)/2,(t+bt)/2,Math.min(200000,s)); window._lastRouteMs=performance.now()-t0;
+}
+map.onTap=(px,py)=>{
+  $('#res').style.display='none';
+  if(map.pickFrom){ map.pickFrom=false; const [lon,lat]=map.toGeo(px,py); from={lon,lat}; drive(); return; }
+  const p=map.pinAt(px,py); if(p) showShop(p.shop);
+};
+$('#me').onclick=()=>{ if(!navigator.geolocation) return hint('جهازك ما يعطي الموقع');
+  navigator.geolocation.getCurrentPosition(p=>{ const {longitude:lon,latitude:lat}=p.coords; if(!inUAE(lon,lat)) return hint('موقعك برا الإمارات');
+    map.marks.from={lon,lat}; map.flyTo(lon,lat,60000); },()=>hint('ما قدرنا نعرف موقعك'),{timeout:8000}); };
+
+/* ---- merchants: put your shop on the real map (map.html?pick=PLOT) ---- */
+const pick=parseInt(P.get('pick'),10);
+if(pick>=0){
+  $('#cross').style.display='block';
+  $('#card').innerHTML=`<h3>حدد مكان محلك</h3><div class="sub">حرّك الخريطة لين يصير الدبوس الأحمر على باب محلك بالضبط، وبعدين احفظ.</div>
+    <div class="row"><button class="btn gold" id="savePin">📍 احفظ الموقع</button><a class="btn" href="shop.html?p=${pick}">رجوع</a></div>`;
+  $('#card').style.display='block';
+  $('#savePin').onclick=async()=>{
+    const [lon,lat]=[map.lon,map.lat]; if(!inUAE(lon,lat)) return hint('المكان لازم يكون داخل الإمارات');
+    if(map.s<30000) return hint('قرّب أكثر على الخريطة عشان يكون المكان دقيق');
+    busy('جاري الحفظ…');
+    try{ const row=await BE.getPlot(pick), me=await BE.myId();
+      if(!row||!row.store||row.owner!==me){ busy(); return hint('لازم تكون صاحب المحل وداخل بحسابك'); }
+      await BE.savePlot(pick,{...row.store,loc:{lon:+lon.toFixed(6),lat:+lat.toFixed(6)}},row.owner_name||'');
+      busy(); hint('انحفظ ✓ محلك صار على الخريطة، والناس يقدرون يوصلون له'); setTimeout(()=>location.href=`map.html?shop=${pick}`,1400);
+    }catch(e){ busy(); console.warn(e); hint('ما انحفظ، جرّب مرة ثانية'); }
+  };
+}
+await loadShops();
+const sh=parseInt(P.get('shop'),10);
+if(sh>=0){ const s=shops.find(s=>s.id===sh); if(s){ map.flyTo(s.lon,s.lat,90000); showShop(s); } }
+else if(pick>=0){ const row=await BE.getPlot(pick).catch(()=>null); const l=row?.store?.loc; if(l) map.flyTo(+l.lon,+l.lat,120000); else map.flyTo(55.27,25.2,40000); }
+</script>
+</body>
+</html>

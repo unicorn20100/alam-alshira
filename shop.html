@@ -130,6 +130,7 @@ function storefront(owner){
         <div class="meta">${esc(row.owner_name||'')}${s.country?' · '+esc(s.country):''} · قطعة ${plotId+1} · ${n(lines.reduce((a,l)=>a+(+l.qty||0),0))} منتج</div>
         <div class="acts">
           <a class="btn blue" href="./?walk=${plotId}">🚶 ادخل المحل ثلاثي الأبعاد</a>
+          ${s.loc?`<a class="btn" href="map.html?shop=${plotId}">🧭 دلني على المحل</a>`:''}
           <button class="btn" id="copy">🔗 انسخ رابط المحل</button>
           ${owner?`<a class="btn" href="?p=${plotId}">✏️ ارجع للوحة التحكم</a>`:''}
         </div>
@@ -172,6 +173,11 @@ function dashboard(){
       </div>
       <div id="bBody" style="margin-top:12px"></div>
       <div id="fBody" style="margin-top:16px"></div>
+    </div>
+
+    <div class="card"><h3>📍 مكان محلك الحقيقي</h3>
+      <div class="note">${store.loc?'محلك على خريطة الإمارات، والناس يقدرون يطلبون الطريق له.':'حط محلك على خريطة الإمارات الحقيقية، عشان الزباين يلقونه ويطلبون الطريق له.'}</div>
+      <div class="acts"><a class="btn blue" href="map.html?pick=${plotId}">${store.loc?'غيّر المكان على الخريطة':'📍 حدد مكان محلك على الخريطة'}</a>${store.loc?`<a class="btn" href="map.html?shop=${plotId}">🗺️ شوفه على الخريطة</a>`:''}</div>
     </div>
 
     <div class="card"><h3>🔗 رابط محلك</h3>

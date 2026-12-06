@@ -1,0 +1,3 @@
+Road data © OpenStreetMap contributors, available under the Open Database License (ODbL): https://www.openstreetmap.org/copyright
+Source extract: Geofabrik gcc-states-latest.osm.pbf (December 2026), cut to the UAE border.
+Files: major.json / mid.json (overview), tiles/ (every road, 0.05° tiles), search.json (street and place names), graph.json (driving graph).
