@@ -107,6 +107,7 @@ export class RoadMap {
     for(const c of ORDER){ const l=byC.get(c); if(!l) continue; path(l); x.strokeStyle=STYLE[c][0]; x.lineWidth=width(c); x.setLineDash(DASH[c]||[]); x.stroke(); }
     x.setLineDash([]);
     if(this.route) this.drawRoute();
+    this.overlay?.(x);
     if(detail&&this.s>60000) this.drawLabels(ways);
     for(const [k,m] of Object.entries(this.marks)) if(m) this.drawMark(m,k);
     for(const p of this.pins) this.drawPin(p);
@@ -131,6 +132,27 @@ export class RoadMap {
     x.fillStyle=p.color||'#c99a52'; x.fill(); x.lineWidth=2; x.strokeStyle='#fff'; x.stroke(); x.beginPath(); x.arc(0,-20,4,0,Math.PI*2); x.fillStyle='#fff'; x.fill();
     if(this.s>15000&&p.label){ x.font='700 12px "Tajawal",system-ui'; x.textAlign='center'; x.direction='rtl'; x.lineWidth=3; x.strokeStyle='#fff'; x.strokeText(p.label,0,-38); x.fillStyle='#5a3e1c'; x.fillText(p.label,0,-38); }
     x.restore(); }
+  // is a point on land? (exact coast tile when loaded, else the 25 m overview)
+  isLand(lon,lat){
+    const t=this.coastTiles?.get(Math.floor(lon/TILE)+'_'+Math.floor(lat/TILE));
+    const inside=list=>{ let c=false; for(const p of list){ const n=p.xs.length; for(let i=0,j=n-1;i<n;j=i++){ const yi=p.ys[i], yj=p.ys[j];
+      if((yi>lat)!==(yj>lat)&&lon<(p.xs[j]-p.xs[i])*(lat-yi)/(yj-yi)+p.xs[i]) c=!c; } } return c; };
+    if(t) return t.p.length?inside(t.p):!!t.bg;
+    return this.land?inside(this.land.mid):true;
+  }
+  // corners of a w x d metre rectangle centred at lon,lat, turned by rot degrees
+  static rect(lon,lat,w,d,rot=0){ const a=rot*Math.PI/180, c=Math.cos(a), s=Math.sin(a), mx=1/(111320*KX), my=1/111320;
+    return [[-w/2,-d/2],[w/2,-d/2],[w/2,d/2],[-w/2,d/2]].map(([x,y])=>[lon+(x*c-y*s)*mx,lat+(x*s+y*c)*my]); }
+  static overlap(A,B){ // separating-axis test for two convex quads, in metres
+    const k=111320, P=q=>q.map(([x,y])=>[(x-A[0][0])*k*KX,(y-A[0][1])*k]), a=P(A), b=P(B);
+    for(const poly of [a,b]) for(let i=0;i<4;i++){ const [x1,y1]=poly[i], [x2,y2]=poly[(i+1)%4], nx=y2-y1, ny=x1-x2;
+      let amin=1e18,amax=-1e18,bmin=1e18,bmax=-1e18; for(const [x,y] of a){ const v=x*nx+y*ny; amin=Math.min(amin,v); amax=Math.max(amax,v); }
+      for(const [x,y] of b){ const v=x*nx+y*ny; bmin=Math.min(bmin,v); bmax=Math.max(bmax,v); } const tol=.05*Math.hypot(nx,ny); if(amax<=bmin+tol||bmax<=amin+tol) return false; }
+    return true; }
+  fillQuad(q,fill,stroke,label){ const x=this.x; x.beginPath(); q.forEach(([lo,la],i)=>{ const [px,py]=this.toScreen(lo,la); i?x.lineTo(px,py):x.moveTo(px,py); }); x.closePath();
+    x.fillStyle=fill; x.fill(); x.lineWidth=2; x.strokeStyle=stroke; x.stroke();
+    if(label&&this.s>40000){ let cx=0,cy=0; q.forEach(([lo,la])=>{ const [px,py]=this.toScreen(lo,la); cx+=px/4; cy+=py/4; });
+      x.font='700 12px "Tajawal",system-ui'; x.textAlign='center'; x.direction='rtl'; x.lineWidth=3; x.strokeStyle='#fff'; x.strokeText(label,cx,cy); x.fillStyle='#3a2a12'; x.fillText(label,cx,cy); } }
   pinAt(px,py){ return this.pins.find(p=>{ const [x,y]=this.toScreen(p.lon,p.lat); return Math.abs(px-x)<14&&py<y+4&&py>y-34; }); }
 }
 const SEA='#a8d5e2', LAND='#f4ecdd';

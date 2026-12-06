@@ -47,7 +47,7 @@
 <div class="busy" id="busy"></div>
 <div class="credit">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors</div>
 <script type="module">
-import { RoadMap, Router } from './map.js?v=3';
+import { RoadMap, Router } from './map.js?v=5';
 import * as BE from './backend.js?v=6';
 
 const $=s=>document.querySelector(s);
@@ -59,9 +59,13 @@ const hint=t=>{ const h=$('#hint'); h.textContent=t||''; h.style.display=t?'bloc
 const inUAE=(lon,lat)=>lon>51&&lon<56.6&&lat>22.4&&lat<26.5;
 
 /* ---- shops that pinned their real location ---- */
-let shops=[];
+let shops=[], taken=[], me=null;
+map.overlay=()=>{ if(map.s<15000) return; for(const t of taken) map.fillQuad(t.quad,t.mine?'rgba(77,163,255,.35)':'rgba(201,154,82,.35)',t.mine?'#2f7bff':'#a8772f',t.name||'محجوزة'); drawRent(); };
+let drawRent=()=>{};
 async function loadShops(){
   const rows=await BE.loadPlots().catch(()=>null)||[];
+  me=await BE.myId().catch(()=>null);
+  taken=rows.filter(r=>r.store?.parcel).map(r=>({id:r.plot_id,q:r.store.parcel,name:r.store.name||'',mine:r.owner===me,quad:RoadMap.rect(r.store.parcel.lon,r.store.parcel.lat,r.store.parcel.w,r.store.parcel.d,r.store.parcel.rot||0)}));
   shops=rows.filter(r=>r.store?.name&&r.store.loc&&inUAE(+r.store.loc.lon,+r.store.loc.lat))
     .map(r=>({id:r.plot_id,name:String(r.store.name).slice(0,40),about:r.store.about||'',n:(r.store.lines||[]).length,owner:r.owner_name||'',lon:+r.store.loc.lon,lat:+r.store.loc.lat}));
   map.pins=shops.map(s=>({lon:s.lon,lat:s.lat,label:s.name,shop:s})); map.dirty=true;
@@ -130,6 +134,55 @@ $('#me').onclick=()=>{ if(!navigator.geolocation) return hint('جهازك ما �
   navigator.geolocation.getCurrentPosition(p=>{ const {longitude:lon,latitude:lat}=p.coords; if(!inUAE(lon,lat)) return hint('موقعك برا الإمارات');
     map.marks.from={lon,lat}; map.flyTo(lon,lat,60000); },()=>hint('ما قدرنا نعرف موقعك'),{timeout:8000}); };
 
+/* ---- rent by the metre (map.html?rent=lon,lat): move the map under the frame, set width and depth ---- */
+const rentAt=(P.get('rent')||'').split(',').map(Number);
+if(rentAt.length===2&&inUAE(rentAt[0],rentAt[1])){
+  const st={w:20,d:20,rot:0};
+  const CENTRES=[[54.37,24.47],[55.27,25.2],[55.4,25.34],[55.45,25.4],[55.56,25.54],[55.95,25.79],[56.33,25.12],[55.74,24.21]];
+  const rateAt=(lon,lat,sea)=>{ const km=Math.min(...CENTRES.map(([x,y])=>Math.hypot((x-lon)*101,(y-lat)*111))); const r=.2+1.6*Math.exp(-km/12); return Math.round((sea?r*.4:r)*100)/100; };
+  map.lon=rentAt[0]; map.lat=rentAt[1]; map.s=160000; map.changed();
+  $('#card').innerHTML=`<h3>حدد مساحتك</h3><div class="sub">حرّك الخريطة لين يصير المربع في المكان اللي تبيه، وغيّر المقاس بالمتر.</div>
+    <div class="row" style="margin-bottom:8px">
+      <label style="flex:1;font-size:12px">العرض (م)<input id="rw" type="number" min="3" max="300" value="20" class="btn" style="width:100%;font-weight:700"></label>
+      <label style="flex:1;font-size:12px">العمق (م)<input id="rd" type="number" min="3" max="300" value="20" class="btn" style="width:100%;font-weight:700"></label>
+      <label style="flex:1;font-size:12px">الاتجاه°<input id="rr" type="number" min="-90" max="90" step="5" value="0" class="btn" style="width:100%;font-weight:700"></label></div>
+    <div id="rinfo" style="font-size:13px;margin-bottom:10px;line-height:1.8"></div>
+    <div class="row"><button class="btn gold" id="rbook">✅ احجز هذي المساحة</button><a class="btn" href="index.html">رجوع</a></div>`;
+  $('#card').style.display='block';
+  for(const [id,k] of [['rw','w'],['rd','d'],['rr','rot']]) $('#'+id).oninput=e=>{ st[k]=Math.max(k==='rot'?-90:3,Math.min(k==='rot'?90:300,+e.target.value||0)); map.changed(); };
+  let cur=null;
+  drawRent=()=>{
+    const q=RoadMap.rect(map.lon,map.lat,st.w,st.d,st.rot), clash=taken.find(t=>RoadMap.overlap(q,t.quad));
+    const land=map.isLand(map.lon,map.lat), uae=uaeOK(map.lon,map.lat), area=st.w*st.d, rate=rateAt(map.lon,map.lat,!land);
+    const ok=!clash&&uae&&map.s>=40000;
+    map.fillQuad(q,ok?'rgba(61,220,132,.3)':'rgba(224,75,60,.3)',ok?'#1f9a5a':'#c0392b');
+    cur={q,ok,land,area,rate};
+    const info=$('#rinfo'); if(info) info.innerHTML=`المساحة: <b>${Math.round(area).toLocaleString('en-US')} م²</b> · ${land?'على البر':'في البحر'}<br>
+      السعر: <b>$${rate.toFixed(2)}</b> للمتر · <b>$${Math.round(area*rate).toLocaleString('en-US')}</b> بالشهر<br>
+      ${clash?`<span style="color:#c0392b">❌ تدخل على مساحة ثانية${clash.name?` (${esc(clash.name)})`:''}</span>`:!uae?'<span style="color:#c0392b">❌ لازم تكون داخل الإمارات وقريبة من طريق</span>':map.s<40000?'<span style="color:#b07a1a">قرّب أكثر عشان تحدد بدقة</span>':'<span style="color:#1f9a5a">✓ المساحة فاضية</span>'}`;
+  };
+  $('#rbook').onclick=async()=>{
+    if(!cur?.ok) return hint('المساحة مو صالحة للحجز، شوف السبب تحت المقاس');
+    let prof=null; try{ prof=JSON.parse(localStorage.getItem('alam-profile-v1')||'null'); }catch(e){}
+    if(!prof?.avatarDone) return hint('سجّل أول من صفحة الكوكب، وبعدين ارجع واحجز');
+    busy('جاري الحجز…');
+    try{
+      const rows=await BE.loadPlots()||[], used=new Set(rows.map(r=>r.plot_id));
+      const again=rows.filter(r=>r.store?.parcel).some(r=>RoadMap.overlap(cur.q,RoadMap.rect(r.store.parcel.lon,r.store.parcel.lat,r.store.parcel.w,r.store.parcel.d,r.store.parcel.rot||0)));
+      if(again){ busy(); await loadShops(); return hint('أحد حجز جزء من هذي المساحة قبل شوي. حرّك المربع'); }
+      let id; do{ id=1000+Math.floor(Math.random()*9000); }while(used.has(id));
+      const parcel={lon:+map.lon.toFixed(7),lat:+map.lat.toFixed(7),w:st.w,d:st.d,rot:st.rot,area:Math.round(cur.area),kind:cur.land?'land':'sea'};
+      await BE.savePlot(id,{parcel,rate:cur.rate,maxArea:parcel.area,plot:parcel.area,loc:{lon:parcel.lon,lat:parcel.lat}},prof.name||'');
+      busy(); await loadShops();
+      $('#card').innerHTML=`<h3>✅ انحجزت مساحتك</h3><div class="sub">${parcel.area.toLocaleString('en-US')} م² · $${Math.round(parcel.area*cur.rate).toLocaleString('en-US')} بالشهر (تجريبي، بدون دفع حقيقي)</div>
+        <div class="row"><a class="btn gold" href="shop.html?p=${id}">🏗️ ابنِ محلك عليها</a><a class="btn" href="index.html?plot=${id}">🪐 شوفها على الكوكب</a></div>`;
+      drawRent=()=>{};
+    }catch(e){ busy(); console.warn(e); hint(e.code==='taken'?'هذي المساحة انحجزت، جرّب مكان ثاني':'ما انحجزت، جرّب مرة ثانية'); }
+  };
+}
+// inside the UAE: a road tile at or next to the spot (roads were only kept inside the UAE border)
+function uaeOK(lon,lat){ const tx=Math.floor(lon/.05), ty=Math.floor(lat/.05); if(!map.index) return false;
+  for(let i=-1;i<=1;i++) for(let j=-1;j<=1;j++) if(map.index.has((tx+i)+'_'+(ty+j))) return true; return false; }
 /* ---- merchants: put your shop on the real map (map.html?pick=PLOT) ---- */
 const pick=parseInt(P.get('pick'),10);
 if(pick>=0){

@@ -199,17 +199,17 @@
   </div>
   <div class="stats">
     <div class="stat"><b id="sOnline">1</b><span>متصل الحين</span></div>
-    <div class="stat"><b id="sAvail">0</b><span>قطعة متاحة</span></div>
-    <div class="stat"><b id="sRented">0</b><span>قطعة مؤجرة</span></div>
+    <div class="stat"><b id="sAvail">0</b><span>م² مؤجرة</span></div>
+    <div class="stat"><b id="sRented">0</b><span>مساحة مؤجرة</span></div>
     <div class="stat"><b id="sIncome">$0</b><span>الإيراد الشهري</span></div>
   </div>
 </header>
 
 <div class="tools">
   <button class="btn" id="tMe" style="display:none"></button>
-  <button class="btn" id="tOverlay">عرض حالة القطع</button>
+  <button class="btn" id="tOverlay" style="display:none">عرض حالة القطع</button>
   <button class="btn on" id="tRotate">تدوير تلقائي</button>
-  <button class="btn" id="tRandom">قطعة متاحة عشوائية</button>
+  <button class="btn" id="tRandom">🎲 محل عشوائي</button>
   <a class="btn" href="street.html" style="text-decoration:none">الشارع الواقعي (تجربة)</a>
   <a class="btn" href="map.html" style="text-decoration:none">🗺️ خريطة الإمارات</a>
 </div>
@@ -285,7 +285,7 @@
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { City, STYLES, COLORS } from './city.js?v=6';
+import { City, STYLES, COLORS } from './city.js?v=8';
 import { PRESETS, makeLine, calcSpace, demoLines } from './catalog.js?v=6';
 import * as BE from './backend.js?v=6';
 import { Social } from './social.js?v=6';
@@ -359,6 +359,12 @@ const MODEL_V='2';
 /* how the real UAE map is wrapped on the planet model (fitted to the model: 98.6% land/sea agreement inside the emirates) */
 const WRAP={L0:51.575,L1:56.385,K:.24,A0:21.2,A1:25.6,RIV:1.2,BAND:62,ROT:263.5*Math.PI/180};
 const D2R=Math.PI/180;
+function ballOf(lon,lat){ const th=((lon-WRAP.L0)/(WRAP.L1-WRAP.L0)-.5)*(360-WRAP.RIV)*D2R, ph=((lat-WRAP.K*(lon-WRAP.L0)-WRAP.A0)/(WRAP.A1-WRAP.A0)*2-1)*WRAP.BAND*D2R;
+  const x=Math.cos(ph)*Math.sin(th), y=Math.sin(ph), z=Math.cos(ph)*Math.cos(th), c=Math.cos(WRAP.ROT), s=Math.sin(WRAP.ROT);
+  return new THREE.Vector3(x*c+z*s,y,-x*s+z*c); }
+// price per m² per month for a real spot: dearer near the city centres, sea cheaper than land
+const CENTRES=[[54.37,24.47],[55.27,25.2],[55.4,25.34],[55.45,25.4],[55.56,25.54],[55.95,25.79],[56.33,25.12],[55.74,24.21]];
+function rateAt(lon,lat,sea){ const km=Math.min(...CENTRES.map(([x,y])=>Math.hypot((x-lon)*101,(y-lat)*111))); const r=.2+1.6*Math.exp(-km/12); return Math.round((sea?r*.4:r)*100)/100; }
 function realOf(d){ const c=Math.cos(-WRAP.ROT), s=Math.sin(-WRAP.ROT), x=d.x*c+d.z*s, z=-d.x*s+d.z*c;
   const th=Math.atan2(x,z)/D2R, ph=Math.asin(Math.max(-1,Math.min(1,d.y)))/D2R;
   if(Math.abs(th)>(360-WRAP.RIV)/2||Math.abs(ph)>WRAP.BAND) return null;
@@ -395,12 +401,12 @@ void main() {`).replace('#include <color_fragment>',`#include <color_fragment>
 const CITY_OF=['Abu Dhabi','Dubai','Sharjah','Ajman','Umm Al Quwain','Ras Al Khaimah','Fujairah'];   // same order as EMIRATES
 const EXTRA_SEEDS={'Al Ain':0,'Liwa':0,'Ruwais':0};     // these towns belong to Abu Dhabi
 
-let landMesh=null;
+let landMesh=null, DATA=null;
 async function build(){
   const loader=new GLTFLoader(); const draco=new DRACOLoader();
   draco.setDecoderPath('https://unpkg.com/three@0.160.0/examples/jsm/libs/draco/gltf/'); loader.setDRACOLoader(draco);
   const [gltf,data]=await Promise.all([loader.loadAsync('models/uae-planet.glb?v='+MODEL_V),fetch('models/uae-planet-data.json?v='+MODEL_V).then(r=>r.json())]);
-  planet=gltf.scene; scene.add(planet);
+  planet=gltf.scene; scene.add(planet); DATA=data;
   planet.traverse(o=>{ if(!o.isMesh) return; o.material.userData.outlineParameters={visible:false};
     if(/^Sea/.test(o.name)||/^Sea/.test(o.parent?.name)){ o.material=new THREE.MeshStandardMaterial({color:'#2aa9c4',roughness:.25,metalness:0}); }
     if(/^Roads/.test(o.name)||/^Roads/.test(o.parent?.name)) o.visible=false;
@@ -467,11 +473,7 @@ async function build(){
     let bf=p.faces[0],bd=-2;for(const f of p.faces){const dd=p.dir.x*SD[f*3]+p.dir.y*SD[f*3+1]+p.dir.z*SD[f*3+2];if(dd>bd){bd=dd;bf=f;}}
     p.surf=dirOf(bf).multiplyScalar(data.radii[bf]);
     const r=rand();
-    if(p.isCapital){p.status='rented';p.tenant=['سوق عالم الشراء · '+COUNTRIES[p.country],'مول تجاري'];}
-    else if(p.sea){ if(r<.08){p.status='rented';p.tenant=SEA_TENANTS[Math.floor(rand()*SEA_TENANTS.length)];} else p.status='avail'; }
-    else if(r<.1+.55*p.central){p.status='rented';p.tenant=TENANTS[Math.floor(rand()*TENANTS.length)];}
-    else if(r>.95){p.status='reserved';}
-    else p.status='avail';
+    p.status='avail';
     p.months=1+Math.floor(rand()*18);
     p.base={status:p.status,tenant:p.tenant};
   }
@@ -494,7 +496,7 @@ async function build(){
   // emirate labels over each capital
   const box=document.getElementById('labels');
   window._capitals.forEach(p=>{const el=document.createElement('div');el.className='label';
-    el.innerHTML=`${esc(COUNTRIES[p.country])}<small>العاصمة · سوق عالم الشراء</small>`;box.appendChild(el);p.label=el;});
+    el.innerHTML=`${esc(COUNTRIES[p.country])}`;box.appendChild(el);p.label=el;});
   updateStats();
 }
 
@@ -513,8 +515,9 @@ const repaintPlot=p=>{if(!p||!tiles)return;for(const f of p.faces)paintFace(f);t
 const repaintAll=()=>{if(!tiles)return;for(let f=0;f<fCount;f++)paintFace(f);tiles.instanceMatrix.needsUpdate=true;tiles.instanceColor.needsUpdate=true;};
 
 function updateStats(){
-  let a=0,r=0,inc=0;for(const p of plots){if(p.status==='avail')a++;if(p.status==='rented'){r++;inc+=p.rent;}}
-  sAvail.textContent=a; sRented.textContent=r; sIncome.textContent='$'+inc.toLocaleString('en-US');
+  let a=0,r=0,inc=0;for(const x of parcels.values()){ const q=x.store?.parcel; if(!q) continue; r++; a+=q.area; inc+=q.area*(x.store.rate||0); }
+  for(const p of plots) if(p.real||p.status==='mine'){ r++; inc+=p.rent; }
+  sAvail.textContent=Math.round(a).toLocaleString('en-US'); sRented.textContent=r; sIncome.textContent='$'+inc.toLocaleString('en-US');
 }
 
 /* ---------- selection pin ---------- */
@@ -591,6 +594,7 @@ async function pushPlot(p){
 /* ---------- shared world: everyone sees everyone's shops ---------- */
 let me_id=null;
 function applyRow(r){
+  if(r.store?.parcel){ addParcel(r); return; }
   const p=plots[r.plot_id]; if(!p) return;
   p.real=false; p.ownerName=null;
   if(r.owner===me_id){ p.status='mine'; p.store=r.store||null; }
@@ -598,7 +602,7 @@ function applyRow(r){
   else { p.status='reserved'; p.store=null; }
   repaintPlot(p);
 }
-function clearRow(id){ const p=plots[id]; if(!p) return; p.status=p.base.status; p.tenant=p.base.tenant; p.store=null; p.real=false; repaintPlot(p); }
+function clearRow(id){ if(parcels.has(id)){ removeParcel(id); return; } const p=plots[id]; if(!p) return; p.status=p.base.status; p.tenant=p.base.tenant; p.store=null; p.real=false; repaintPlot(p); }
 async function syncPlots(){
   const rows=await BE.loadPlots(); if(!rows) return;
   me_id=await BE.myId();
@@ -625,8 +629,10 @@ async function startShared(){
     else if(profile.avatarDone&&!(await BE.myId())) await BE.saveProfile(profile);
     await syncPlots();
     const sel=parseInt(new URLSearchParams(location.search).get('plot'),10);
-    if(sel>=0&&plots[sel]){ history.replaceState(null,'',location.pathname); openPanel(plots[sel]); }
+    if(sel>=1000&&parcels.has(sel)){ history.replaceState(null,'',location.pathname); openParcel(parcels.get(sel)); }
+    else     if(sel>=0&&plots[sel]){ history.replaceState(null,'',location.pathname); openPanel(plots[sel]); }
     const w=parseInt(new URLSearchParams(location.search).get('walk'),10);
+    if(w>=1000&&parcels.has(w)){ history.replaceState(null,'',location.pathname); const x=parcels.get(w); openParcel(x); if(x.store?.name) document.getElementById('walk')?.click(); }
     if(w>=0&&plots[w]){ history.replaceState(null,'',location.pathname); openPanel(plots[w]); if(plots[w].store||plots[w].status==='rented') enterCity(plots[w]); }
     joinPlanet();
     BE.onPlotChange(({eventType,new:n,old:o})=>{ if(eventType==='DELETE') clearRow(o.plot_id); else applyRow(n); updateStats(); });
@@ -873,15 +879,65 @@ function flyTo(dir){
   fly={a:start.clone().normalize(),q:new THREE.Quaternion().setFromUnitVectors(start.clone().normalize(),dir),l0:len,l1:end,t:0};
 }
 
+/* ---------- real-size rentals: any spot in the UAE, sized metre by metre on the real map ---------- */
+const parcels=new Map(), pinGrp=new THREE.Group(); scene.add(pinGrp);
+const pinM=new THREE.MeshStandardMaterial({color:'#e0b25c',emissive:'#8a5a10',emissiveIntensity:.5,metalness:.4,roughness:.35});
+const pinMine=new THREE.MeshStandardMaterial({color:'#4da3ff',emissive:'#1d5fd0',emissiveIntensity:.6,roughness:.3});
+pinM.userData.outlineParameters=pinMine.userData.outlineParameters={visible:false};
+function surfaceAt(d){ const i=window._sample?window._sample(d):-1; return i>=0?Math.max(DATA.sea,DATA.radii[i]):10; }
+function addParcel(r){
+  removeParcel(r.plot_id); const q=r.store.parcel, d=ballOf(q.lon,q.lat).normalize();
+  const g=new THREE.Group(), m=r.owner===me_id?pinMine:pinM;
+  const stem=new THREE.Mesh(new THREE.CylinderGeometry(.012,.012,.32,6),m); stem.position.y=.16;
+  const head=new THREE.Mesh(new THREE.SphereGeometry(.055,14,10),m); head.position.y=.34; g.add(stem,head);
+  g.position.copy(d.clone().multiplyScalar(surfaceAt(d))); g.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),d);
+  const x={id:r.plot_id,store:r.store,ownerName:r.owner_name,mine:r.owner===me_id,dir:d,obj:g}; g.userData.parcel=x; pinGrp.add(g); parcels.set(r.plot_id,x);
+}
+function removeParcel(id){ const x=parcels.get(id); if(x){ pinGrp.remove(x.obj); parcels.delete(id); } }
+function emirateNear(lon,lat){ let b=0,bd=1e9; CENTRES.slice(0,7).forEach(([x,y],k)=>{ const dd=Math.hypot((x-lon)*.91,y-lat); if(dd<bd){bd=dd;b=k;} }); if(Math.hypot((55.74-lon)*.91,24.21-lat)<bd) b=0; return b; }
+function openParcel(x){
+  const s=x.store, q=s.parcel; flyTo(x.dir); pin.visible=false;
+  const name=s.name||'مساحة محجوزة';
+  panel.innerHTML=`<button class="close" id="pclose">×</button><h2>${esc(name)}</h2>
+    <div class="country">${COUNTRIES[emirateNear(q.lon,q.lat)]} · ${q.kind==='sea'?'في البحر':'على البر'}</div>
+    <span class="chip" style="background:${x.mine?'#4da3ff':'#ff8a3d'}">${x.mine?'لك':'مؤجرة'}</span>
+    <div class="rows"><div class="row"><span>المساحة</span><b>${Math.round(q.w)} × ${Math.round(q.d)} م = ${Math.round(q.area).toLocaleString('en-US')} م²</b></div>
+      ${x.ownerName?`<div class="row"><span>صاحبها</span><b>${esc(x.ownerName)}</b></div>`:''}
+      <div class="row"><span>مكانها الحقيقي</span><b><a href="map.html?shop=${x.id}" style="color:inherit">🗺️ على خريطة الإمارات</a></b></div></div>
+    ${s.name?`<button class="cta walk" id="walk">🚶 ادخل ${esc(name)}</button><a class="cta" style="display:block;text-align:center;text-decoration:none;margin-top:8px" href="shop.html?p=${x.id}${x.mine?'':'&view=public'}">${x.mine?'🛠️ لوحة تحكم محلك':'🛍️ صفحة المحل والمنتجات'}</a>`
+      :x.mine?`<a class="cta" style="display:block;text-align:center;text-decoration:none" href="shop.html?p=${x.id}">🏗️ ابنِ محلك على مساحتك</a>`:'<button class="cta" disabled>محجوزة</button>'}`;
+  panel.classList.add('open'); setViewShift(); pclose.onclick=closePanel;
+  const wk=document.getElementById('walk'); if(wk) wk.onclick=()=>enterCity({id:x.id,store:s,status:x.mine?'mine':'rented',country:emirateNear(q.lon,q.lat),tenant:[name,'محل حقيقي']});
+}
+function openRentHere(d){
+  const w=realOf(d); if(!w) return toast('هذا المكان برا خريطة الإمارات');
+  const sea=surfaceAt(d)<=DATA.sea+.005, rate=rateAt(w.lon,w.lat,sea);
+  pin.visible=true; pin.userData.base=d.clone().multiplyScalar(surfaceAt(d)); pin.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),d); flyTo(d);
+  const near=[...parcels.values()].filter(x=>x.dir.angleTo(d)<.05);
+  panel.innerHTML=`<button class="close" id="pclose">×</button><h2>استأجر هنا</h2>
+    <div class="country">${COUNTRIES[emirateNear(w.lon,w.lat)]} · ${sea?'في البحر':'على البر'}</div>
+    <span class="chip" style="background:#3ddc84">متاحة</span>
+    <div class="price"><b>$${rate.toFixed(2)}</b><span>سعر المتر المربع شهرياً في هذي المنطقة</span></div>
+    <div class="rows"><div class="row"><span>المكان الحقيقي</span><b dir="ltr">${w.lat.toFixed(4)}, ${w.lon.toFixed(4)}</b></div>
+      <div class="row"><span>مثال: 20 × 20 م</span><b>$${Math.round(400*rate).toLocaleString('en-US')} / شهر</b></div>
+      ${near.length?`<div class="row"><span>محلات قريبة</span><b>${near.length}</b></div>`:''}</div>
+    <p class="note">المساحة على الكوكب نفس المساحة الحقيقية في الإمارات. اضغط تحت، وحدد على الخريطة الحقيقية العرض والعمق بالمتر بالضبط وين ما تبي، بشرط ما تدخل على مساحة أحد ثاني.</p>
+    <a class="cta" style="display:block;text-align:center;text-decoration:none" href="map.html?rent=${w.lon.toFixed(5)},${w.lat.toFixed(5)}">📐 حدد مساحتك بالمتر</a>`;
+  panel.classList.add('open'); setViewShift(); pclose.onclick=closePanel;
+}
 /* ---------- picking ---------- */
 const ray=new THREE.Raycaster(), ptr=new THREE.Vector2(); let down=null;
 renderer.domElement.addEventListener('pointerdown',e=>{down=[e.clientX,e.clientY];});
 renderer.domElement.addEventListener('pointerup',e=>{
   if(city||!down||Math.hypot(e.clientX-down[0],e.clientY-down[1])>6) return;
   ptr.set(e.clientX/innerWidth*2-1,-(e.clientY/innerHeight)*2+1); ray.setFromCamera(ptr,camera);
+  const ph=pinGrp.children.length&&ray.intersectObjects(pinGrp.children,true)[0];
+  if(ph){ let o=ph.object; while(o&&!o.userData.parcel) o=o.parent; if(o) return openParcel(o.userData.parcel); }
   const hit=planet&&ray.intersectObject(planet,true)[0];
   const hp=hit&&plots[facePlot[_sample(hit.point.clone().normalize())]];
-  if(hp) openPanel(hp); else if(selected>=0) closePanel();
+  if(hp&&(hp.real||hp.status==='mine'||hp.status==='reserved')) openPanel(hp);
+  else if(hit) openRentHere(hit.point.clone().normalize());
+  else if(panel.classList.contains('open')) closePanel();
 });
 controls.addEventListener('start',()=>{document.getElementById('hint').style.opacity=0;
   if(controls.autoRotate){controls.autoRotate=false;tRotate.classList.remove('on');}});
@@ -889,7 +945,7 @@ controls.addEventListener('start',()=>{document.getElementById('hint').style.opa
 /* ---------- buttons ---------- */
 tOverlay.onclick=()=>{overlay=!overlay;tOverlay.classList.toggle('on',overlay);legend.classList.toggle('show',overlay);repaintAll();};
 tRotate.onclick=()=>{controls.autoRotate=!controls.autoRotate;tRotate.classList.toggle('on',controls.autoRotate);};
-tRandom.onclick=()=>{const av=plots.filter(p=>p.status==='avail');openPanel(av[Math.floor(Math.random()*av.length)]);};
+tRandom.onclick=()=>{ const P=[...parcels.values()].filter(x=>x.store?.name); if(P.length) openParcel(P[Math.floor(Math.random()*P.length)]); else toast('ما فيه محلات للحين. كن أول واحد!'); };
 
 /* ---------- loop ---------- */
 const clock=new THREE.Clock(), proj=new THREE.Vector3(), camDir=new THREE.Vector3();

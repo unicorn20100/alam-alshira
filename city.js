@@ -7,6 +7,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mediaOk } from './backend.js?v=6';
 import { toonify, makeOutline, cloudTexture, grassTexture } from './toon.js?v=6';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { productGeometry, productMaterials } from './products.js?v=2';
 
 // product photo on the faces that point at the shopper; plain colour + label elsewhere
 const texLoader=new THREE.TextureLoader(); texLoader.setCrossOrigin('anonymous');
@@ -49,6 +50,14 @@ function productTex(name,brand,color){
 }
 const clamp=(v,a,b)=>v<a?a:v>b?b:v;
 // materials for one product line. front: 'x' for shelf items (face the aisle), 'z' for big items
+// a real shape when we have one (bottle, can, TV, fridge, sofa, bag, shirt), else the packaging box
+function productLook(ln,brand,front,fallbackGeo){
+  const pg=productGeometry(ln,front);
+  if(!pg) return {geo:fallbackGeo,mats:productMats(ln,brand,front)};
+  const label=mediaOk(ln.img)?new THREE.MeshStandardMaterial({color:'#fff',roughness:.45,map:photoTex(ln.img)})
+                            :new THREE.MeshStandardMaterial({color:'#fff',roughness:.5,map:productTex(ln.name,brand,ln.color)});
+  return {geo:pg.g,mats:productMaterials(pg.slots,ln,label)};
+}
 function productMats(ln,brand,front){
   const label=new THREE.MeshStandardMaterial({color:'#fff',roughness:.55,map:productTex(ln.name,brand,ln.color)});
   if(!mediaOk(ln.img)) return label;
@@ -288,7 +297,7 @@ export class City {
     const M=new THREE.Matrix4(), Q=new THREE.Quaternion(), SC=new THREE.Vector3(), P=new THREE.Vector3();
     const boxG=new THREE.BoxGeometry(1,1,1), cylG=new THREE.CylinderGeometry(.5,.5,1,10);
     lines.forEach((ln,i)=>{ if(!places[i].length) return;
-      const im=new THREE.InstancedMesh(ln.shape==='cyl'?cylG:boxG,productMats(ln,spec.name,'x'),places[i].length);
+      const look=productLook(ln,spec.name,'x',ln.shape==='cyl'?cylG:boxG), im=new THREE.InstancedMesh(look.geo,look.mats,places[i].length);
       places[i].forEach(([x,y,z],n)=>{SC.set(ln.s[2],ln.s[1],ln.s[0]);M.compose(P.set(x,y,z),Q,SC);im.setMatrixAt(n,M);});
       im.userData.line=ln; im.userData.store=spec.name; im.receiveShadow=true; grp.add(im); this.pickables.push(im);
     });
@@ -297,7 +306,7 @@ export class City {
     const plinthG=new THREE.BoxGeometry(1,1,1), plinthM=mat('#2d3440');
     for(const [ln,list] of byLine){
       const [w,h,d]=ln.s;
-      const im=new THREE.InstancedMesh(boxG,productMats(ln,spec.name,'z'),list.length);
+      const look=productLook(ln,spec.name,'z',boxG), im=new THREE.InstancedMesh(look.geo,look.mats,list.length);
       const pm2=new THREE.InstancedMesh(plinthG,plinthM,list.length);
       list.forEach((sl,n)=>{const x=Math.sin(sl.a)*sl.r, z=Math.cos(sl.a)*sl.r; Q.setFromAxisAngle(new THREE.Vector3(0,1,0),sl.a);
         M.compose(P.set(x,.25+h/2,z),Q,SC.set(w,h,d)); im.setMatrixAt(n,M);

@@ -105,14 +105,16 @@ async function start(){
   if(!row) return fail('هذي القطعة ما فيها محل للحين.<br>تقدر تحجزها وتبني عليها من الكوكب.');
   const me=await BE.myId();
   const owner=me&&me===row.owner;
-  if(!row.store){
+  if(!row.store||(!row.store.name&&!row.store.parcel)){
     if(owner) return fail('حجزت هذي القطعة، بس ما بنيت المحل للحين.<br>ارجع للكوكب واضغط على القطعة ثم "ابنِ محلك".');
     return fail('هذي القطعة محجوزة، وصاحبها ما بنى محله للحين.');
   }
+  if(!row.store.name&&!owner) return fail('هذي المساحة محجوزة، وصاحبها ما بنى محله للحين.');
   store=structuredClone(row.store);
+  store.name ||= ''; store.lines ||= []; store.style ||= 'crystal'; store.color ||= '#c99a52';
   store.lines=(store.lines||[]).filter(l=>l&&Array.isArray(l.size));
   store.building ||= {mode:'style'};
-  document.title=`${store.name} · عالم الشراء`; $('#topTitle').textContent=store.name;
+  document.title=`${store.name||'محلك الجديد'} · عالم الشراء`; $('#topTitle').textContent=store.name||'محلك الجديد';
   document.documentElement.style.setProperty('--c',/^#[0-9a-f]{6}$/i.test(store.color)?store.color:'#4da3ff');
   if(owner&&params.get('view')!=='public') dashboard(); else storefront(owner);
 }
