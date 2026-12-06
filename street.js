@@ -845,26 +845,35 @@ export class Street {
     for(let x=-XMAX+8;x<XMAX;x+=19){ const d=new THREE.Mesh(dc,M.darkMetal); d.position.set(x,.008,ROAD0+1.2+((x|0)%2?5.6:0)); d.receiveShadow=true; S.add(d); }
     B.done();
   }
-  // the person from your drawing (Meshy): player + passers-by, with idle / walk / run / jump
-  async loadPeople(){
+  // people made in Meshy from the user's drawings: idle / walk / run / jump. The player picks one; passers-by mix them all.
+  async loadPeople(meKey='gentleman'){
     const { GLTFLoader }=await import('three/addons/loaders/GLTFLoader.js'), { clone }=await import('three/addons/utils/SkeletonUtils.js');
-    const g=await new GLTFLoader(manager).loadAsync('models/people/gentleman.glb');
-    const pick=re=>g.animations.find(c=>re.test(c.name));
-    const clips={idle:pick(/^Idle/i),walk:pick(/^walking_2_inplace/i)||pick(/^walking_2/i),run:pick(/^Running/i),jump:pick(/^Jump_Run/i)};
-    for(const c of Object.values(clips)){ if(!c) continue;          // keep every motion in place (the game moves the person)
-      for(const t of c.tracks) if(/Hips\.position$/.test(t.name)){ const v=t.values, x0=v[0], z0=v[2]; for(let i=0;i<v.length;i+=3){ v[i]=x0; v[i+2]=z0; } } }
-    g.scene.traverse(o=>{ if(!o.isMesh) return; if(/Icosphere/i.test(o.name)) o.visible=false; o.castShadow=true; o.receiveShadow=true; o.frustumCulled=false;
-      for(const m of [].concat(o.material)){ m.userData.outlineParameters={visible:false}; m.envMapIntensity=.6; } o.userData.noAO=false; });
-    const make=()=>{ const sc=clone(g.scene), mix=new THREE.AnimationMixer(sc), acts={};
-      for(const k in clips) if(clips[k]) acts[k]=mix.clipAction(clips[k]);
+    const DEFS={gentleman:{url:'models/people/gentleman.glb',walk:[/^walking_2_inplace/i,/^walking_2/i]},
+                emirati:{url:'models/people/emirati.glb',walk:[/^Walking_/i]}};
+    const loader=new GLTFLoader(manager), kinds={};
+    await Promise.all(Object.entries(DEFS).map(async([k,d])=>{
+      const g=await loader.loadAsync(d.url), pick=res=>{ for(const re of [].concat(res)){ const c=g.animations.find(c=>re.test(c.name)); if(c) return c; } };
+      const clips={idle:pick(/^Idle/i),walk:pick(d.walk),run:pick(/^Running/i),jump:pick(/^Jump_Run/i)};
+      for(const c of Object.values(clips)){ if(!c) continue;          // keep every motion in place (the game moves the person)
+        for(const t of c.tracks) if(/Hips\.position$/.test(t.name)){ const v=t.values, x0=v[0], z0=v[2]; for(let i=0;i<v.length;i+=3){ v[i]=x0; v[i+2]=z0; } } }
+      g.scene.traverse(o=>{ if(!o.isMesh) return; if(/Icosphere/i.test(o.name)) o.visible=false; o.castShadow=true; o.receiveShadow=true; o.frustumCulled=false;
+        for(const m of [].concat(o.material)){ m.userData.outlineParameters={visible:false}; m.envMapIntensity=.6; } });
+      kinds[k]={g,clips};
+    }));
+    const make=k=>{ const {g,clips}=kinds[k], sc=clone(g.scene), mix=new THREE.AnimationMixer(sc), acts={};
+      for(const n in clips) if(clips[n]) acts[n]=mix.clipAction(clips[n]);
       if(acts.jump){ acts.jump.setLoop(THREE.LoopOnce); acts.jump.clampWhenFinished=true; }
-      const P={sc,mix,acts,cur:null}; P.set=(k,fade=.25)=>{ if(P.cur===k||!acts[k]) return; const a=acts[k]; a.reset().fadeIn(fade).play(); if(P.cur&&acts[P.cur]) acts[P.cur].fadeOut(fade); P.cur=k; };
+      const P={sc,mix,acts,cur:null,kind:k}; P.set=(n,fade=.25)=>{ if(P.cur===n||!acts[n]) return; acts[n].reset().fadeIn(fade).play(); if(P.cur&&acts[P.cur]) acts[P.cur].fadeOut(fade); P.cur=n; };
       return P; };
-    const me=make(); me.sc.position.copy(this.me.position); me.sc.rotation.y=this.me.rotation.y;
-    this.scene.remove(this.me); this.me=me.sc; this.scene.add(me.sc); this.meP=me; me.set('idle',0);
-    this.npcs=this.npcs.map((a,i)=>{ const n=make(); n.sc.position.copy(a.position); n.sc.userData={...a.userData,P:n}; this.scene.remove(a); this.scene.add(n.sc);
+    this.makePerson=make; this.peopleKinds=Object.keys(kinds);
+    this.setMe(kinds[meKey]?meKey:'gentleman');
+    const ks=this.peopleKinds;
+    this.npcs=this.npcs.map((a,i)=>{ const n=make(ks[i%ks.length]); n.sc.position.copy(a.position); n.sc.userData={...a.userData,P:n}; this.scene.remove(a); this.scene.add(n.sc);
       n.set('walk',0); n.acts.walk&&(n.acts.walk.time=Math.random()*2); return n.sc; });
   }
+  // switch which person you play as (keeps your place and facing)
+  setMe(k){ if(!this.makePerson) return; const P=this.makePerson(k); P.sc.position.copy(this.me.position); P.sc.rotation.y=this.me.rotation.y;
+    this.scene.remove(this.me); this.me=P.sc; this.scene.add(P.sc); this.meP=P; P.set('idle',0); this.meKind=k; }
   // CC0 plant kit (Poly Haven): each placement picks a variant and gets its own size and turn, drawn as instances
   async loadPlants(){
     const { GLTFLoader }=await import('three/addons/loaders/GLTFLoader.js'), { DRACOLoader }=await import('three/addons/loaders/DRACOLoader.js');

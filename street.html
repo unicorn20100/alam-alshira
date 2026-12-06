@@ -49,7 +49,7 @@
 <div class="top">
   <a class="pill" href="index.html">→ الكوكب</a>
   <div class="title">شارع تجريبي · شكل واقعي<small>المباني والشوارع واقعية، والناس أنمي</small></div>
-  <button class="pill" id="q">الجودة: عالية</button>
+  <div style="display:flex;gap:8px"><button class="pill" id="who">شخصيتك</button><button class="pill" id="q">الجودة: عالية</button></div>
 </div>
 <div class="hint" id="hint">امشِ بالأسهم أو WASD (Shift للركض، Space للنط) · اسحب الشاشة لتلف الكاميرا</div>
 <div class="joy" id="joy"><i></i></div>
@@ -57,7 +57,7 @@
 <div class="credit">Textures &amp; sky: Poly Haven (CC0)</div>
 <script type="module">
 import * as THREE from 'three';
-import { Street, manager } from './street.js?v=10';
+import { Street, manager } from './street.js?v=11';
 import * as BE from './backend.js?v=6';
 
 const renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
@@ -91,7 +91,12 @@ addEventListener('resize',onResize);
 document.getElementById('q').onclick=()=>{ try{ localStorage.setItem('street-q',hi?'low':'hi'); }catch(e){} location.reload(); };
 try{ await st.loadSky(); }catch(e){ console.warn('sky',e); st.scene.background=new THREE.Color('#bcd3e6'); }
 try{ await st.loadPlants(); }catch(e){ console.warn('plants',e); }
-try{ await st.loadPeople(); }catch(e){ console.warn('people',e); }
+let meKey='gentleman'; try{ meKey=localStorage.getItem('street-me')||'gentleman'; }catch(e){}
+try{ await st.loadPeople(meKey); }catch(e){ console.warn('people',e); }
+const who=document.getElementById('who');
+const whoLabel={gentleman:'👔 البدلة',emirati:'🤍 الكندورة'};
+const showWho=()=>{ who.textContent='شخصيتك: '+(whoLabel[st.meKind]||'—'); }; showWho();
+who.onclick=()=>{ const ks=st.peopleKinds||[]; if(!ks.length) return; const k=ks[(ks.indexOf(st.meKind)+1)%ks.length]; st.setMe(k); try{ localStorage.setItem('street-me',k); }catch(e){} showWho(); };
 await new Promise(r=>{ if(texDone) r(); else onTexDone=r; setTimeout(r,15000); });
 const ld=document.getElementById('loader'); ld.style.opacity=0; setTimeout(()=>ld.remove(),700);
 setTimeout(()=>document.getElementById('hint').style.opacity=0,9000);
