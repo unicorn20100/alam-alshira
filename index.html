@@ -307,6 +307,7 @@ const TENANTS=[['دار العطور','عطور'],['أزياء الرمال','أ
   ['ساعات الزمن','ساعات'],['عيون للنظارات','نظارات'],['مطعم السفرة','مطاعم'],['حلويات السكر','حلويات'],
   ['جوالات الشرق','إلكترونيات'],['عباءات الفخامة','أزياء'],['بيت الورد','زهور']];
 const TYPE_LABEL={land:'مدينة / ساحل',forest:'واحة / قرم',desert:'صحراء',mountain:'جبلية',water:'بحر'};
+const SEA_TENANTS=[['مرسى اللؤلؤ','مرسى قوارب'],['منصة الغروب','مقهى عائم'],['يخوت الخليج','تأجير قوارب'],['جزيرة المرجان','منتجع صغير']];
 const BASE_RENT={land:1500,forest:1100,desert:950,mountain:800,water:700};
 const STATUS={avail:['متاحة للإيجار','#3ddc84'],rented:['مؤجرة','#ff8a3d'],reserved:['قيد الحجز','#ffd23d'],mine:['محجوزة لك','#4da3ff']};
 const NOPLOT=65535;                      // sea triangles belong to no plot
@@ -355,16 +356,56 @@ let planet, plots=[], facePlot, faceBorder, fCount, cloudGrp, SD, tiles;
 let selected=-1, overlay=false;
 const tmpC=new THREE.Color(), white=new THREE.Color('#ffffff');
 const MODEL_V='2';
+/* how the real UAE map is wrapped on the planet model (fitted to the model: 98.6% land/sea agreement inside the emirates) */
+const WRAP={L0:51.575,L1:56.385,K:.24,A0:21.2,A1:25.6,RIV:1.2,BAND:62,ROT:263.5*Math.PI/180};
+const D2R=Math.PI/180;
+function realOf(d){ const c=Math.cos(-WRAP.ROT), s=Math.sin(-WRAP.ROT), x=d.x*c+d.z*s, z=-d.x*s+d.z*c;
+  const th=Math.atan2(x,z)/D2R, ph=Math.asin(Math.max(-1,Math.min(1,d.y)))/D2R;
+  if(Math.abs(th)>(360-WRAP.RIV)/2||Math.abs(ph)>WRAP.BAND) return null;
+  const lon=WRAP.L0+(th/(360-WRAP.RIV)+.5)*(WRAP.L1-WRAP.L0), lat=WRAP.A0+((ph/WRAP.BAND+1)/2)*(WRAP.A1-WRAP.A0)+WRAP.K*(lon-WRAP.L0);
+  return (lon>51&&lon<56.6&&lat>22.4&&lat<26.5)?{lon,lat}:null; }
+// the real roads (OpenStreetMap), painted into a texture laid over the planet's land
+async function roadTexture(){
+  const [major,mid]=await Promise.all(['major','mid'].map(n=>fetch(`map/${n}.json`).then(r=>r.json())));
+  const big=!matchMedia('(pointer:coarse)').matches, W=big?8192:4096, H=Math.round(W*.2754), c=document.createElement('canvas'); c.width=W; c.height=H;
+  const x=c.getContext('2d'); x.lineCap=x.lineJoin='round'; const k=W/8192;
+  const draw=(list,cls,col,w)=>{ x.beginPath(); for(const r of list){ if(!cls.includes(r[0])) continue; let lo=r[1], la=r[2];
+      x.moveTo((lo*1e-5-51)/5.6*W,(26.5-la*1e-5)/4.1*H); for(let i=3;i<r.length;i+=2){ lo+=r[i]; la+=r[i+1]; x.lineTo((lo*1e-5-51)/5.6*W,(26.5-la*1e-5)/4.1*H); } }
+    x.strokeStyle=col; x.lineWidth=w*k; x.stroke(); };
+  draw(mid,[4,13],'rgba(255,250,238,.55)',1.3); draw(mid,[3,11,12],'rgba(255,246,222,.8)',1.8);
+  draw(major,[2,10],'rgba(70,62,52,.5)',3.6); draw(major,[2,10],'#ffe2a0',2.2);
+  draw(major,[0,1,9],'rgba(70,52,30,.55)',4.6); draw(major,[0,1,9],'#f3a94e',3);
+  const t=new THREE.CanvasTexture(c); t.colorSpace=THREE.SRGBColorSpace; t.anisotropy=8; t.generateMipmaps=true; return t;
+}
+function overlayRoads(mat,tex){
+  mat.onBeforeCompile=sh=>{
+    sh.uniforms.uRoads={value:tex}; sh.uniforms.uRot={value:new THREE.Vector2(Math.cos(-WRAP.ROT),Math.sin(-WRAP.ROT))};
+    sh.vertexShader=sh.vertexShader.replace('void main() {','varying vec3 vWDir;\nvoid main() {').replace('#include <project_vertex>','#include <project_vertex>\n vWDir=(modelMatrix*vec4(transformed,1.0)).xyz;');
+    sh.fragmentShader=sh.fragmentShader.replace('void main() {',`varying vec3 vWDir; uniform sampler2D uRoads; uniform vec2 uRot;
+void main() {`).replace('#include <color_fragment>',`#include <color_fragment>
+  { vec3 dd=normalize(vWDir); float px=dd.x*uRot.x+dd.z*uRot.y, pz=-dd.x*uRot.y+dd.z*uRot.x;
+    float th=degrees(atan(px,pz)), ph=degrees(asin(clamp(dd.y,-1.,1.)));
+    float lon=${WRAP.L0.toFixed(3)}+(th/${(360-WRAP.RIV).toFixed(1)}+.5)*${(WRAP.L1-WRAP.L0).toFixed(3)};
+    float lat=${WRAP.A0.toFixed(2)}+((ph/${WRAP.BAND.toFixed(1)}+1.)*.5)*${(WRAP.A1-WRAP.A0).toFixed(2)}+${WRAP.K.toFixed(2)}*(lon-${WRAP.L0.toFixed(3)});
+    vec2 ruv=vec2((lon-51.)/5.6,(lat-22.4)/4.1);
+    if(abs(th)<${((360-WRAP.RIV)/2).toFixed(1)}&&ruv.x>0.&&ruv.x<1.&&ruv.y>0.&&ruv.y<1.){ vec4 rt=texture2D(uRoads,ruv); diffuseColor.rgb=mix(diffuseColor.rgb,rt.rgb,rt.a); } }`);
+  };
+  mat.needsUpdate=true;
+}
 const CITY_OF=['Abu Dhabi','Dubai','Sharjah','Ajman','Umm Al Quwain','Ras Al Khaimah','Fujairah'];   // same order as EMIRATES
 const EXTRA_SEEDS={'Al Ain':0,'Liwa':0,'Ruwais':0};     // these towns belong to Abu Dhabi
 
+let landMesh=null;
 async function build(){
   const loader=new GLTFLoader(); const draco=new DRACOLoader();
   draco.setDecoderPath('https://unpkg.com/three@0.160.0/examples/jsm/libs/draco/gltf/'); loader.setDRACOLoader(draco);
   const [gltf,data]=await Promise.all([loader.loadAsync('models/uae-planet.glb?v='+MODEL_V),fetch('models/uae-planet-data.json?v='+MODEL_V).then(r=>r.json())]);
   planet=gltf.scene; scene.add(planet);
   planet.traverse(o=>{ if(!o.isMesh) return; o.material.userData.outlineParameters={visible:false};
-    if(/^Sea/.test(o.name)||/^Sea/.test(o.parent?.name)){ o.material=new THREE.MeshStandardMaterial({color:'#2aa9c4',roughness:.25,metalness:0}); } });
+    if(/^Sea/.test(o.name)||/^Sea/.test(o.parent?.name)){ o.material=new THREE.MeshStandardMaterial({color:'#2aa9c4',roughness:.25,metalness:0}); }
+    if(/^Roads/.test(o.name)||/^Roads/.test(o.parent?.name)) o.visible=false;
+    if(/^Planet/.test(o.name)||/^Planet/.test(o.parent?.name)) landMesh=o; });
+  roadTexture().then(t=>{ if(landMesh) overlayRoads(landMesh.material,t); }).catch(e=>console.warn('roads',e));
 
   // sample points
   const N=data.n, SEA=data.sea, gold=Math.PI*(3-Math.sqrt(5));
@@ -399,12 +440,26 @@ async function build(){
     if(i2>=0&&Math.acos(Math.min(1,d2))-Math.acos(Math.min(1,d1))<.02) faceBorder[i]=1;
   }
   plots=plots.filter(p=>p.faces.length); plots.forEach((p,i)=>{ p.id=i; for(const f of p.faces) facePlot[f]=i; });
+  // UAE waters: sea points on the real map within reach of an emirate's coast become sea plots (numbers continue after the land)
+  const landDirs=[]; for(let i=0;i<N;i++) if(sEm[i]>=0) landDirs.push([SD[i*3],SD[i*3+1],SD[i*3+2],sEm[i]]);
+  const seaEm=new Int8Array(N).fill(-1), cosReach=Math.cos(.15);
+  for(let i=0;i<N;i++){ if(land(i)) continue; const v=dirOf(i); if(!realOf(v)) continue;
+    let b=-2,e=-1; for(const [x,y,z,em] of landDirs){ const dd=x*v.x+y*v.y+z*v.z; if(dd>b){b=dd;e=em;} } if(b>cosReach) seaEm[i]=e; }
+  const seaPlots=[], cosSeaGap=Math.cos(PLOT_GAP*1.35);
+  for(let i=0;i<N;i+=2){ if(seaEm[i]<0) continue; const d=dirOf(i); if(seaPlots.some(p=>p.dir.dot(d)>cosSeaGap)) continue;
+    const p={id:plots.length+seaPlots.length,dir:d,country:seaEm[i],faces:[],counts:{land:0,forest:0,desert:0,mountain:0,water:0},sea:true}; seaPlots.push(p); }
+  for(let i=0;i<N;i++){ if(seaEm[i]<0) continue; let d1=-2,d2=-2,i1=null,i2=null;
+    for(const p of seaPlots){ const dd=p.dir.x*SD[i*3]+p.dir.y*SD[i*3+1]+p.dir.z*SD[i*3+2]; if(dd>d1){d2=d1;i2=i1;d1=dd;i1=p;}else if(dd>d2){d2=dd;i2=p;} }
+    if(!i1) continue; i1.faces.push(i); i1.counts.water++;
+    if(i2&&Math.acos(Math.min(1,d2))-Math.acos(Math.min(1,d1))<.02) faceBorder[i]=1; }
+  for(const p of seaPlots.filter(p=>p.faces.length)){ p.id=plots.length; for(const f of p.faces) facePlot[f]=p.id; plots.push(p); }
 
   // plot details
   const capitals=EMIRATES.map((e,k)=>plots.find(p=>p.country===k));
   for(const p of plots){
     const n=p.faces.length, cnt=p.counts;
-    p.type=['land','desert','mountain'].reduce((x,y)=>cnt[y]>cnt[x]?y:x,'land');
+    p.type=p.sea?'water':['land','desert','mountain'].reduce((x,y)=>cnt[y]>cnt[x]?y:x,'land');
+    p.real=null; p.where=realOf(p.dir);
     p.central=Math.exp(-p.dir.angleTo(capitals[p.country].dir)/.3);
     p.isCapital=p===capitals[p.country];
     p.rent=Math.round(BASE_RENT[p.type]*(1+2.6*p.central)/50)*50;
@@ -413,6 +468,7 @@ async function build(){
     p.surf=dirOf(bf).multiplyScalar(data.radii[bf]);
     const r=rand();
     if(p.isCapital){p.status='rented';p.tenant=['سوق عالم الشراء · '+COUNTRIES[p.country],'مول تجاري'];}
+    else if(p.sea){ if(r<.08){p.status='rented';p.tenant=SEA_TENANTS[Math.floor(rand()*SEA_TENANTS.length)];} else p.status='avail'; }
     else if(r<.1+.55*p.central){p.status='rented';p.tenant=TENANTS[Math.floor(rand()*TENANTS.length)];}
     else if(r>.95){p.status='reserved';}
     else p.status='avail';
@@ -501,6 +557,8 @@ function openPanel(p){
       <div class="row"><span>مساحة القطعة كاملة</span><b>${p.area.toLocaleString('en-US')} م²</b></div>
       ${p.store?`<div class="row"><span>مساحتك المستأجرة</span><b>${p.store.plot.toLocaleString('en-US')} م² · $${Math.round(p.store.plot*rate(p)).toLocaleString('en-US')}/شهر</b></div>`:''}
       <div class="row"><span>القرب من العاصمة</span><b>${Math.round(p.central*100)}٪</b></div>
+      ${p.where?`<div class="row"><span>مكانها الحقيقي</span><b><a href="map.html?at=${p.where.lon.toFixed(5)},${p.where.lat.toFixed(5)}&plot=${p.id}" style="color:inherit">🗺️ شوفه على خريطة الإمارات</a></b></div>`:''}
+      ${p.store?.loc?`<div class="row"><span>مكان المحل</span><b><a href="map.html?shop=${p.id}" style="color:inherit">🧭 دلني على المحل</a></b></div>`:''}
       ${tenant}
     </div>
     <p class="note">${note}</p>${btn}`;
@@ -566,6 +624,8 @@ async function startShared(){
     if(!profile){ const remote=await BE.loadProfile(); if(remote){ profile=remote; saveProfile(); onb.classList.remove('open'); } }
     else if(profile.avatarDone&&!(await BE.myId())) await BE.saveProfile(profile);
     await syncPlots();
+    const sel=parseInt(new URLSearchParams(location.search).get('plot'),10);
+    if(sel>=0&&plots[sel]){ history.replaceState(null,'',location.pathname); openPanel(plots[sel]); }
     const w=parseInt(new URLSearchParams(location.search).get('walk'),10);
     if(w>=0&&plots[w]){ history.replaceState(null,'',location.pathname); openPanel(plots[w]); if(plots[w].store||plots[w].status==='rented') enterCity(plots[w]); }
     joinPlanet();

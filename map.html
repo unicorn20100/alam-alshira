@@ -148,6 +148,12 @@ if(pick>=0){
     }catch(e){ busy(); console.warn(e); hint('ما انحفظ، جرّب مرة ثانية'); }
   };
 }
+const at=(P.get('at')||'').split(',').map(Number), atPlot=parseInt(P.get('plot'),10);
+if(at.length===2&&inUAE(at[0],at[1])){ map.marks.to={lon:at[0],lat:at[1]}; map.flyTo(at[0],at[1],25000);
+  dest={lon:at[0],lat:at[1],name:atPlot>=0?'قطعة '+(atPlot+1):'المكان'};
+  $('#card').innerHTML=`<button class="x" onclick="this.parentNode.style.display='none'">×</button><h3>${atPlot>=0?'قطعة رقم '+(atPlot+1):'المكان'}</h3>
+    <div class="sub">هذا مكان القطعة في الإمارات الحقيقية</div><div class="row"><button class="btn gold" id="go">🧭 دلني</button>${atPlot>=0?`<a class="btn" href="index.html?plot=${atPlot}">🪐 رجوع للقطعة على الكوكب</a>`:''}</div>`;
+  $('#card').style.display='block'; $('#go').onclick=startRoute; }
 await loadShops();
 const sh=parseInt(P.get('shop'),10);
 if(sh>=0){ const s=shops.find(s=>s.id===sh); if(s){ map.flyTo(s.lon,s.lat,90000); showShop(s); } }
