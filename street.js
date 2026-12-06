@@ -845,6 +845,26 @@ export class Street {
     for(let x=-XMAX+8;x<XMAX;x+=19){ const d=new THREE.Mesh(dc,M.darkMetal); d.position.set(x,.008,ROAD0+1.2+((x|0)%2?5.6:0)); d.receiveShadow=true; S.add(d); }
     B.done();
   }
+  // the person from your drawing (Meshy): player + passers-by, with idle / walk / run / jump
+  async loadPeople(){
+    const { GLTFLoader }=await import('three/addons/loaders/GLTFLoader.js'), { clone }=await import('three/addons/utils/SkeletonUtils.js');
+    const g=await new GLTFLoader(manager).loadAsync('models/people/gentleman.glb');
+    const pick=re=>g.animations.find(c=>re.test(c.name));
+    const clips={idle:pick(/^Idle/i),walk:pick(/^walking_2_inplace/i)||pick(/^walking_2/i),run:pick(/^Running/i),jump:pick(/^Jump_Run/i)};
+    for(const c of Object.values(clips)){ if(!c) continue;          // keep every motion in place (the game moves the person)
+      for(const t of c.tracks) if(/Hips\.position$/.test(t.name)){ const v=t.values, x0=v[0], z0=v[2]; for(let i=0;i<v.length;i+=3){ v[i]=x0; v[i+2]=z0; } } }
+    g.scene.traverse(o=>{ if(!o.isMesh) return; if(/Icosphere/i.test(o.name)) o.visible=false; o.castShadow=true; o.receiveShadow=true; o.frustumCulled=false;
+      for(const m of [].concat(o.material)){ m.userData.outlineParameters={visible:false}; m.envMapIntensity=.6; } o.userData.noAO=false; });
+    const make=()=>{ const sc=clone(g.scene), mix=new THREE.AnimationMixer(sc), acts={};
+      for(const k in clips) if(clips[k]) acts[k]=mix.clipAction(clips[k]);
+      if(acts.jump){ acts.jump.setLoop(THREE.LoopOnce); acts.jump.clampWhenFinished=true; }
+      const P={sc,mix,acts,cur:null}; P.set=(k,fade=.25)=>{ if(P.cur===k||!acts[k]) return; const a=acts[k]; a.reset().fadeIn(fade).play(); if(P.cur&&acts[P.cur]) acts[P.cur].fadeOut(fade); P.cur=k; };
+      return P; };
+    const me=make(); me.sc.position.copy(this.me.position); me.sc.rotation.y=this.me.rotation.y;
+    this.scene.remove(this.me); this.me=me.sc; this.scene.add(me.sc); this.meP=me; me.set('idle',0);
+    this.npcs=this.npcs.map((a,i)=>{ const n=make(); n.sc.position.copy(a.position); n.sc.userData={...a.userData,P:n}; this.scene.remove(a); this.scene.add(n.sc);
+      n.set('walk',0); n.acts.walk&&(n.acts.walk.time=Math.random()*2); return n.sc; });
+  }
   // CC0 plant kit (Poly Haven): each placement picks a variant and gets its own size and turn, drawn as instances
   async loadPlants(){
     const { GLTFLoader }=await import('three/addons/loaders/GLTFLoader.js'), { DRACOLoader }=await import('three/addons/loaders/DRACOLoader.js');
@@ -908,7 +928,7 @@ export class Street {
     const len=Math.hypot(fx,fz); let moving=false;
     if(len>.08){
       fx/=Math.max(1,len); fz/=Math.max(1,len);
-      const sp=(k.ShiftLeft||k.ShiftRight?7:3.6)*Math.min(1,len), c=Math.cos(this.yaw), s=Math.sin(this.yaw);
+      const sp=(k.ShiftLeft||k.ShiftRight?5.2:1.6)*Math.min(1,len), c=Math.cos(this.yaw), s=Math.sin(this.yaw);
       const dx=(fx*c+fz*s)*sp*dt, dz=(-fx*s+fz*c)*sp*dt;
       const nx=me.position.x+dx, nz=me.position.z+dz;
       if(!this.blocked(nx,nz)){ me.position.x=nx; me.position.z=nz; }
@@ -918,7 +938,11 @@ export class Street {
       moving=true; me.userData.ph=(me.userData.ph||0)+dt*sp*2.6;
     }
     const gy=groundY(me.position.x,me.position.z); if(gy!==null) me.position.y+=(gy-me.position.y)*Math.min(1,dt*14);
-    animateAvatar(me,me.userData.ph||0,moving?1:0);
+    if(this.meP){ const P=this.meP, run=k.ShiftLeft||k.ShiftRight;
+      if(k.Space&&!this.jumping&&P.acts.jump){ this.jumping=true; P.set('jump',.1); const d=P.acts.jump.getClip().duration; setTimeout(()=>{ this.jumping=false; P.cur=null; },d*1000-150); }
+      if(!this.jumping) P.set(moving?(run?'run':'walk'):'idle');
+      if(P.acts.walk) P.acts.walk.timeScale=1.05; P.mix.update(dt); }
+    else animateAvatar(me,me.userData.ph||0,moving?1:0);
     // ---- camera (third person, kept out of the shops) ----
     const tgt=new THREE.Vector3(me.position.x,me.position.y+1.55,me.position.z);
     const cp=Math.cos(this.pitch), off=new THREE.Vector3(Math.sin(this.yaw)*cp,Math.sin(this.pitch),Math.cos(this.yaw)*cp).multiplyScalar(this.dist);
@@ -939,7 +963,7 @@ export class Street {
     // ---- passers-by ----
     for(const a of this.npcs){ const u=a.userData; a.position.x+=u.dir*u.sp*dt; u.ph+=dt*u.sp*2.6;
       if(Math.abs(a.position.x)>XMAX-4){ u.dir=-Math.sign(a.position.x); }
-      a.rotation.y=u.dir>0?PI/2:-PI/2; animateAvatar(a,u.ph,1); }
+      a.rotation.y=u.dir>0?PI/2:-PI/2; if(u.P) u.P.mix.update(dt); else animateAvatar(a,u.ph,1); }
     // ---- water ripples ----
     const n=M.water.normalMap; n.offset.x=this.t*.012; n.offset.y=this.t*.007;
     if(this.mirror) this.mirror.material.uniforms.time.value=this.t*.35;
