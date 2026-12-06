@@ -848,28 +848,50 @@ export class Street {
   // people made in Meshy from the user's drawings: idle / walk / run / jump. The player picks one; passers-by mix them all.
   async loadPeople(meKey='gentleman'){
     const { GLTFLoader }=await import('three/addons/loaders/GLTFLoader.js'), { clone }=await import('three/addons/utils/SkeletonUtils.js');
-    const DEFS={gentleman:{url:'models/people/gentleman.glb',walk:[/^walking_2_inplace/i,/^walking_2/i]},
-                emirati:{url:'models/people/emirati.glb',walk:[/^Walking_/i]}};
+    const DEFS={gentleman:{url:'models/people/gentleman.glb',walk:[/^walking_2_inplace/i,/^walking_2(_Smart|$)/i],walkRoot:/^walking_2(_Smart|$)/i},
+                emirati:{url:'models/people/emirati.glb',walk:[/^Walking(_Smart|$)/i]}};
     const loader=new GLTFLoader(manager), kinds={};
     await Promise.all(Object.entries(DEFS).map(async([k,d])=>{
       const g=await loader.loadAsync(d.url), pick=res=>{ for(const re of [].concat(res)){ const c=g.animations.find(c=>re.test(c.name)); if(c) return c; } };
       const clips={idle:pick(/^Idle/i),walk:pick(d.walk),run:pick(/^Running/i),jump:pick(/^Jump_Run/i)};
+      const speed={walk:1.35,run:3.6};
+      { const tmp=clone(g.scene), mx=new THREE.AnimationMixer(tmp), hips=[]; tmp.traverse(o=>{ if(o.isBone&&/Hips$/.test(o.name)) hips.push(o); });
+        const measure=c=>{ if(!c||!hips.length) return null; mx.stopAllAction(); const a=mx.clipAction(c); a.play();
+          mx.setTime(0); tmp.updateMatrixWorld(true); const p0=hips[0].getWorldPosition(new THREE.Vector3());
+          mx.setTime(c.duration*.999); tmp.updateMatrixWorld(true); const p1=hips[0].getWorldPosition(new THREE.Vector3()); a.stop();
+          const v=Math.hypot(p1.x-p0.x,p1.z-p0.z)/c.duration; return v>.3&&v<12?v:null; };
+        // in-place motions: the planted foot slides back at exactly the speed the body must go forward
+        const feet=[]; tmp.traverse(o=>{ if(o.isBone&&/(Left|Right)(Foot|ToeBase)$/.test(o.name)) feet.push(o); });
+        const footSpeed=c=>{ if(!c||!feet.length) return null; mx.stopAllAction(); const a=mx.clipAction(c); a.play(); const N=60, v=[];
+          for(const f of feet){ const pts=[]; for(let i=0;i<=N;i++){ mx.setTime(c.duration*i/N*.999); tmp.updateMatrixWorld(true); pts.push(f.getWorldPosition(new THREE.Vector3())); }
+            const ys=pts.map(p=>p.y), lo=Math.min(...ys), hi=Math.max(...ys);
+            for(let i=1;i<=N;i++) if(pts[i].y<lo+(hi-lo)*.25&&pts[i-1].y<lo+(hi-lo)*.25) v.push(Math.abs(pts[i].z-pts[i-1].z)/(c.duration/N)); }
+          a.stop(); if(v.length<4) return null; v.sort((x,y)=>x-y); const m=v[Math.floor(v.length/2)]; return m>.3&&m<12?m:null; };
+        const w=measure(d.walkRoot?pick(d.walkRoot):clips.walk)||footSpeed(clips.walk), r=measure(clips.run)||footSpeed(clips.run);
+        if(w) speed.walk=w; if(r) speed.run=r; }
       for(const c of Object.values(clips)){ if(!c) continue;          // keep every motion in place (the game moves the person)
         for(const t of c.tracks) if(/Hips\.position$/.test(t.name)){ const v=t.values, x0=v[0], z0=v[2]; for(let i=0;i<v.length;i+=3){ v[i]=x0; v[i+2]=z0; } } }
       g.scene.traverse(o=>{ if(!o.isMesh) return; if(/Icosphere/i.test(o.name)) o.visible=false; o.castShadow=true; o.receiveShadow=true; o.frustumCulled=false;
         for(const m of [].concat(o.material)){ m.userData.outlineParameters={visible:false}; m.envMapIntensity=.6; } });
-      kinds[k]={g,clips};
+      kinds[k]={g,clips,speed}; console.log('[people]',k,'walk m/s',speed.walk.toFixed(2),'run m/s',speed.run.toFixed(2));
     }));
     const make=k=>{ const {g,clips}=kinds[k], sc=clone(g.scene), mix=new THREE.AnimationMixer(sc), acts={};
       for(const n in clips) if(clips[n]) acts[n]=mix.clipAction(clips[n]);
       if(acts.jump){ acts.jump.setLoop(THREE.LoopOnce); acts.jump.clampWhenFinished=true; }
-      const P={sc,mix,acts,cur:null,kind:k}; P.set=(n,fade=.25)=>{ if(P.cur===n||!acts[n]) return; acts[n].reset().fadeIn(fade).play(); if(P.cur&&acts[P.cur]) acts[P.cur].fadeOut(fade); P.cur=n; };
+      const P={sc,mix,acts,cur:null,kind:k,speed:kinds[k].speed};
+      // steady head: real people keep their eyes level while walking, so pull the head most of the way back to looking straight ahead
+      const head=sc.getObjectByName('mixamorigHead');
+      if(head){ sc.updateMatrixWorld(true); const rq=sc.getWorldQuaternion(new THREE.Quaternion()).invert(), rest=rq.multiply(head.getWorldQuaternion(new THREE.Quaternion()));
+        const qa=new THREE.Quaternion(), qb=new THREE.Quaternion(), qp=new THREE.Quaternion();
+        P.steady=(amt=.75)=>{ head.parent.updateWorldMatrix(true,false); sc.getWorldQuaternion(qb).multiply(rest);
+          head.getWorldQuaternion(qa).slerp(qb,amt); head.parent.getWorldQuaternion(qp).invert(); head.quaternion.copy(qp.multiply(qa)); }; }
+      else P.steady=()=>{}; P.set=(n,fade=.25)=>{ if(P.cur===n||!acts[n]) return; acts[n].reset().fadeIn(fade).play(); if(P.cur&&acts[P.cur]) acts[P.cur].fadeOut(fade); P.cur=n; };
       return P; };
     this.makePerson=make; this.peopleKinds=Object.keys(kinds);
     this.setMe(kinds[meKey]?meKey:'gentleman');
     const ks=this.peopleKinds;
     this.npcs=this.npcs.map((a,i)=>{ const n=make(ks[i%ks.length]); n.sc.position.copy(a.position); n.sc.userData={...a.userData,P:n}; this.scene.remove(a); this.scene.add(n.sc);
-      n.set('walk',0); n.acts.walk&&(n.acts.walk.time=Math.random()*2); return n.sc; });
+      n.sc.userData.sp=n.speed.walk; n.set('walk',0); n.acts.walk&&(n.acts.walk.time=Math.random()*2); return n.sc; });
   }
   // switch which person you play as (keeps your place and facing)
   setMe(k){ if(!this.makePerson) return; const P=this.makePerson(k); P.sc.position.copy(this.me.position); P.sc.rotation.y=this.me.rotation.y;
@@ -937,7 +959,7 @@ export class Street {
     const len=Math.hypot(fx,fz); let moving=false;
     if(len>.08){
       fx/=Math.max(1,len); fz/=Math.max(1,len);
-      const sp=(k.ShiftLeft||k.ShiftRight?5.2:1.6)*Math.min(1,len), c=Math.cos(this.yaw), s=Math.sin(this.yaw);
+      const sp=(this.meP?(k.ShiftLeft||k.ShiftRight?this.meP.speed.run:this.meP.speed.walk):(k.ShiftLeft||k.ShiftRight?5.2:1.6))*Math.min(1,len), c=Math.cos(this.yaw), s=Math.sin(this.yaw);
       const dx=(fx*c+fz*s)*sp*dt, dz=(-fx*s+fz*c)*sp*dt;
       const nx=me.position.x+dx, nz=me.position.z+dz;
       if(!this.blocked(nx,nz)){ me.position.x=nx; me.position.z=nz; }
@@ -950,7 +972,7 @@ export class Street {
     if(this.meP){ const P=this.meP, run=k.ShiftLeft||k.ShiftRight;
       if(k.Space&&!this.jumping&&P.acts.jump){ this.jumping=true; P.set('jump',.1); const d=P.acts.jump.getClip().duration; setTimeout(()=>{ this.jumping=false; P.cur=null; },d*1000-150); }
       if(!this.jumping) P.set(moving?(run?'run':'walk'):'idle');
-      if(P.acts.walk) P.acts.walk.timeScale=1.05; P.mix.update(dt); }
+      P.mix.update(dt); P.steady(P.cur==='idle'?.4:.75); }
     else animateAvatar(me,me.userData.ph||0,moving?1:0);
     // ---- camera (third person, kept out of the shops) ----
     const tgt=new THREE.Vector3(me.position.x,me.position.y+1.55,me.position.z);
@@ -972,7 +994,7 @@ export class Street {
     // ---- passers-by ----
     for(const a of this.npcs){ const u=a.userData; a.position.x+=u.dir*u.sp*dt; u.ph+=dt*u.sp*2.6;
       if(Math.abs(a.position.x)>XMAX-4){ u.dir=-Math.sign(a.position.x); }
-      a.rotation.y=u.dir>0?PI/2:-PI/2; if(u.P) u.P.mix.update(dt); else animateAvatar(a,u.ph,1); }
+      a.rotation.y=u.dir>0?PI/2:-PI/2; if(u.P){ u.P.mix.update(dt); u.P.steady(); } else animateAvatar(a,u.ph,1); }
     // ---- water ripples ----
     const n=M.water.normalMap; n.offset.x=this.t*.012; n.offset.y=this.t*.007;
     if(this.mirror) this.mirror.material.uniforms.time.value=this.t*.35;
