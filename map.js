@@ -22,8 +22,9 @@ export class RoadMap {
     const loop=()=>{ if(this.dirty){ this.dirty=false; this.draw(); } requestAnimationFrame(loop); }; loop();
   }
   async loadOverview(){
-    const [idx,major,mid]=await Promise.all(['index','major','mid'].map(n=>fetch(`map/${n}.json`).then(r=>r.json())));
-    this.index=new Set(idx.tiles.map(([a,b])=>a+'_'+b));
+    const [idx,major,mid,low,lmid,cidx]=await Promise.all(['index','major','mid','coast/land-low','coast/land-mid','coast/index'].map(n=>fetch(`map/${n}.json`).then(r=>r.json())));
+    this.index=new Set(idx.tiles.map(([a,b])=>a+'_'+b)); this.coastIdx=new Set(cidx.map(([a,b])=>a+'_'+b)); this.coastTiles=new Map();
+    this.land={low:low.map(p=>decodePoly(p,0,0)),mid:lmid.map(p=>decodePoly(p,0,0))};
     this.overview.major=major.map(decodeAbs); this.overview.mid=mid.map(decodeAbs); this.dirty=true;
   }
   resize(){ const r=this.c.getBoundingClientRect(); this.w=r.width; this.h=r.height; this.c.width=r.width*this.dpr; this.c.height=r.height*this.dpr; this.dirty=true; }
@@ -61,6 +62,31 @@ export class RoadMap {
     .catch(()=>this.pending.delete(k));
     return null;
   }
+  // ---- sea: overview land shapes everywhere, exact coast tiles when zoomed in ----
+  coastTile(tx,ty){
+    const k=tx+'_'+ty; if(this.coastTiles.has(k)) return this.coastTiles.get(k);
+    if(!this.coastIdx?.has(k)) return undefined;
+    this.coastTiles.set(k,null);
+    fetch(`map/coast/${k}.json`).then(r=>r.json()).then(j=>{ this.coastTiles.set(k,{bg:j.bg,p:j.p.map(p=>decodePoly(p,tx*TILE,ty*TILE))}); this.dirty=true; })
+      .catch(()=>this.coastTiles.delete(k));
+    return null;
+  }
+  drawSea(){
+    const x=this.x, B=[51,22.4,56.6,26.5], polyPath=(list)=>{ for(const p of list){ const n=p.xs.length; for(let i=0;i<n;i++){ const px=(p.xs[i]-this.lon)*this.s*KX+this.w/2, py=(this.lat-p.ys[i])*this.s+this.h/2; i?x.lineTo(px,py):x.moveTo(px,py); } x.closePath(); } };
+    const land=this.land?.[this.s<3000?'low':'mid']; if(!land) return;
+    const [ax,ay]=this.toScreen(B[0],B[3]), [bx,by]=this.toScreen(B[2],B[1]);
+    x.beginPath(); x.rect(ax,ay,bx-ax,by-ay); polyPath(land); x.fillStyle=SEA; x.fill('evenodd');
+    // open water past the edge of the data: Gulf of Oman to the east, the Gulf to the north
+    x.fillStyle=SEA; for(const [l0,b0,r0,t0] of [[56.6,24.55,62,30],[51,26.5,56.6,30]]){ const [p1,q1]=this.toScreen(l0,t0), [p2,q2]=this.toScreen(r0,b0); x.fillRect(p1,q1,p2-p1,q2-q1); }
+    if(this.s<9000) return;
+    const [l,t]=this.toGeo(0,0), [r,b]=this.toGeo(this.w,this.h);
+    for(let tx=Math.floor(l/TILE);tx<=Math.floor(r/TILE);tx++) for(let ty=Math.floor(b/TILE);ty<=Math.floor(t/TILE);ty++){
+      const c=this.coastTile(tx,ty); if(!c) continue;
+      const [px,py]=this.toScreen(tx*TILE,(ty+1)*TILE), [qx,qy]=this.toScreen((tx+1)*TILE,ty*TILE);
+      x.save(); x.beginPath(); x.rect(px,py,qx-px,qy-py); x.clip(); x.fillStyle=c.bg?LAND:SEA; x.fillRect(px-1,py-1,qx-px+2,qy-py+2);
+      if(c.p.length){ x.beginPath(); polyPath(c.p); x.fillStyle=LAND; x.fill('evenodd'); }
+      x.restore(); }
+  }
   visibleWays(){
     const [l,t]=this.toGeo(0,0), [r,b]=this.toGeo(this.w,this.h), out=[];
     if(this.s<9000){ out.push(...(this.overview.major||[])); if(this.s>700) out.push(...(this.overview.mid||[])); return {ways:out,detail:false}; }
@@ -70,7 +96,7 @@ export class RoadMap {
   }
   draw(){
     const x=this.x, d=this.dpr; x.setTransform(d,0,0,d,0,0);
-    x.fillStyle='#f4ecdd'; x.fillRect(0,0,this.w,this.h);
+    x.fillStyle=LAND; x.fillRect(0,0,this.w,this.h); this.drawSea();
     const {ways,detail}=this.visibleWays(), mpp=111320/this.s;                // metres per pixel
     const byC=new Map(); for(const w of ways){ if(!detail&&w.c>4&&w.c<9) continue; (byC.get(w.c)||byC.set(w.c,[]).get(w.c)).push(w); }
     const path=(list)=>{ x.beginPath(); for(const w of list){ const n=w.xs.length; for(let i=0;i<n;i++){ const px=(w.xs[i]-this.lon)*this.s*KX+this.w/2, py=(this.lat-w.ys[i])*this.s+this.h/2; i?x.lineTo(px,py):x.moveTo(px,py); } } };
@@ -107,6 +133,9 @@ export class RoadMap {
     x.restore(); }
   pinAt(px,py){ return this.pins.find(p=>{ const [x,y]=this.toScreen(p.lon,p.lat); return Math.abs(px-x)<14&&py<y+4&&py>y-34; }); }
 }
+const SEA='#a8d5e2', LAND='#f4ecdd';
+function decodePoly(p,ox,oy){ const n=p.length/2, xs=new Float64Array(n), ys=new Float64Array(n); let x=p[0], y=p[1];
+  xs[0]=ox+x*Q; ys[0]=oy+y*Q; for(let i=1;i<n;i++){ x+=p[i*2]; y+=p[i*2+1]; xs[i]=ox+x*Q; ys[i]=oy+y*Q; } return {xs,ys}; }
 function decodeAbs(w){ const n=(w.length-1)/2, xs=new Float64Array(n), ys=new Float64Array(n); let x=w[1], y=w[2];
   xs[0]=x*Q; ys[0]=y*Q; for(let i=1;i<n;i++){ x+=w[1+i*2]; y+=w[2+i*2]; xs[i]=x*Q; ys[i]=y*Q; } return {c:w[0],name:'',f:0,xs,ys}; }
 
